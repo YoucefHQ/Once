@@ -1,1 +1,2 @@
+# Apache configuration is not served by Cloudflare Workers.
 .htaccess
