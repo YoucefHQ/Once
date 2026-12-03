@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "once-website",
+  "compatibility_date": "2026-12-02",
+  "routes": [
+    { "pattern": "onceforchrome.com", "custom_domain": true },
+    { "pattern": "www.onceforchrome.com", "custom_domain": true }
+  ],
+  "assets": {
+    "directory": "./public",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  }
+}
