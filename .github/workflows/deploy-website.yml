@@ -1,0 +1,42 @@
+name: Deploy website
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'public/**'
+      - 'wrangler.jsonc'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/deploy-website.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy-website
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'YoucefHQ/Once' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start Cloudflare deployment
+        env:
+          CLOUDFLARE_DEPLOY_HOOK: ${{ secrets.CLOUDFLARE_DEPLOY_HOOK }}
+        run: |
+          node <<'JS'
+          (async () => {
+            const url = process.env.CLOUDFLARE_DEPLOY_HOOK;
+            if (!url) throw new Error('CLOUDFLARE_DEPLOY_HOOK is not configured');
+            const response = await fetch(url, { method: 'POST' });
+            const result = await response.json();
+            if (!response.ok || !result.success || !result.result?.build_uuid) {
+              throw new Error(`Cloudflare rejected the deployment (HTTP ${response.status})`);
+            }
+            console.log(`Cloudflare build started: ${result.result.build_uuid}`);
+            console.log('Monitor deployment completion in Cloudflare Workers Builds.');
+          })().catch((error) => { console.error(error.message); process.exitCode = 1; });
+          JS
