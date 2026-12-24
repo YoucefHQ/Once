@@ -59,7 +59,7 @@ Tests use [Puppeteer](https://pptr.dev/) to launch Chrome with the extension loa
 npm run build
 ```
 
-The `build` folder will contain the extension ready for the Chrome Web Store.
+The build creates the unpacked extension in `build/` and `once-extension.zip` in the repo root. Upload the ZIP from the **Package** tab in the Chrome Web Store Developer Dashboard. For updates, increase the version in `package.json` before building.
 
 ## Tech stack
 

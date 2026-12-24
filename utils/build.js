@@ -1,9 +1,11 @@
+var AdmZip = require('adm-zip');
 var esbuild = require('esbuild');
 var fs = require('fs-extra');
 var path = require('path');
 
 var root = path.resolve(__dirname, '..');
 var buildDir = path.join(root, 'build');
+var archivePath = path.join(root, 'once-extension.zip');
 
 function getCommonOptions() {
   var isProduction = process.env.NODE_ENV === 'production';
@@ -83,6 +85,16 @@ async function build() {
   console.log('Build complete!');
 }
 
+async function buildRelease() {
+  await fs.rm(archivePath, { force: true });
+  await build();
+
+  var archive = new AdmZip();
+  archive.addLocalFolder(buildDir);
+  await fs.writeFile(archivePath, archive.toBuffer());
+  console.log('Created once-extension.zip');
+}
+
 module.exports = { build, copyAssets, getEntryPoints, root, buildDir };
 
 if (require.main === module) {
@@ -90,7 +102,7 @@ if (require.main === module) {
   process.env.NODE_ENV = 'production';
   process.env.ASSET_PATH = '/';
 
-  build().catch(function (err) {
+  buildRelease().catch(function (err) {
     console.error(err);
     process.exit(1);
   });

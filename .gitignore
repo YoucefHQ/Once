@@ -8,6 +8,7 @@
 
 # production
 /build
+/once-extension.zip
 /.wrangler
 
 # misc
