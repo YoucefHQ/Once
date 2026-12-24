@@ -1,22 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { getStats } from '../../../shared/stats.js';
+import { getStats, type StatsData } from '../../../shared/stats.js';
 import StatsSummary from './StatsSummary';
 import SiteBreakdown from './SiteBreakdown';
 import TrendChart from './TrendChart';
 import Milestones from './Milestones';
-
-interface StatsData {
-  totalBlocks: number;
-  siteBlocks: Record<string, number>;
-  dailyLog: Record<string, { _total: number; [site: string]: number }>;
-  monthlyLog: Record<string, Record<string, number>>;
-  streak: {
-    current: number;
-    longest: number;
-    lastActiveDate: string | null;
-    milestones: number[];
-  };
-}
 
 const StatsTab: React.FC = () => {
   const [stats, setStats] = useState<StatsData | null>(null);
