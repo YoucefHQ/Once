@@ -27,7 +27,7 @@ Once is a Chrome extension that limits your visits to distracting websites to on
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org/) >= 18
+- [Node.js](https://nodejs.org/) 22.12.0 or newer. Use `nvm install` and `nvm use` from the repository to select the version in `.nvmrc`.
 
 ### Setup
 
@@ -51,7 +51,7 @@ This builds the extension, launches Chrome with it loaded, and opens the options
 npm test
 ```
 
-Tests use [Puppeteer](https://pptr.dev/) to launch Chrome with the extension loaded and verify the options page, onboarding flow, and site blocking.
+`npm test` checks TypeScript, builds the extension, and uses [Puppeteer](https://pptr.dev/) to launch Chrome and verify the options page, onboarding flow, and site blocking.
 
 ### Build for production
 
