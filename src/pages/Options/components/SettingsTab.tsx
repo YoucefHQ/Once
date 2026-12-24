@@ -1,10 +1,14 @@
 import React from 'react';
-import Select from 'react-select';
+import Select, { type MultiValue } from 'react-select';
 import { defaultWebsites } from '../default-websites';
 
 interface WebsiteOption {
   label: string;
   value: string;
+}
+
+interface WebsiteSelectionState {
+  selectedWebsites: WebsiteOption[];
 }
 
 const selectStyles = {
@@ -44,10 +48,9 @@ const selectStyles = {
   }),
 };
 
-class MultiSelectWebsites extends React.Component {
-  state = {
+class MultiSelectWebsites extends React.Component<object, WebsiteSelectionState> {
+  state: WebsiteSelectionState = {
     selectedWebsites: [],
-    blockedWebsites: null,
   };
 
   componentDidMount() {
@@ -68,15 +71,10 @@ class MultiSelectWebsites extends React.Component {
       });
   }
 
-  handleChange = (selectedWebsites: any) => {
-    var newSelectedWebsites: any[] = [];
+  handleChange = async (selectedWebsites: MultiValue<WebsiteOption>) => {
+    const newSelectedWebsites: WebsiteOption[] = [];
     const seen = new Set<string>();
-    for (
-      let index = 0;
-      selectedWebsites != null && index < selectedWebsites.length;
-      index++
-    ) {
-      const { value, label } = selectedWebsites[index];
+    for (const { value, label } of selectedWebsites) {
       if (seen.has(value)) continue;
       seen.add(value);
       newSelectedWebsites.push({ value, label });
@@ -89,34 +87,28 @@ class MultiSelectWebsites extends React.Component {
         newSelectedWebsites.push({ value: 'https://old.reddit.com/', label: 'Reddit' });
       }
     }
-    this.setState({
-      selectedWebsites: newSelectedWebsites,
-    }, () => {
-      this.saveBlockedWebsites();
-    });
-  };
-
-  saveBlockedWebsites = () => {
-    chrome.storage.local.set({
-      onceBlockedWebsites: JSON.stringify(
-        this.state.selectedWebsites.map((item: any) => item.value)
-      ),
-    });
-
-    const previouslyBlockedWebsites = defaultWebsites.filter(
-      (blockedWebsite) =>
-        !this.state.selectedWebsites.includes(blockedWebsite.value as never) &&
-        chrome.storage.local.get(blockedWebsite.label) != null
+    // Visit timestamps use the site label, which is shared by URL variants.
+    const previousLabels = new Set(
+      this.state.selectedWebsites.map(({ label }) => label)
     );
-    for (
-      let index = 0;
-      previouslyBlockedWebsites != null &&
-      index < previouslyBlockedWebsites.length;
-      index++
-    ) {
-      chrome.storage.local.remove(previouslyBlockedWebsites[index].label);
-    }
+    const selectedLabels = new Set(
+      newSelectedWebsites.map(({ label }) => label)
+    );
+    const removedLabels = Array.from(previousLabels).filter(
+      (label) => !selectedLabels.has(label)
+    );
+    this.setState({ selectedWebsites: newSelectedWebsites });
 
+    try {
+      await chrome.storage.local.set({
+        onceBlockedWebsites: JSON.stringify(Array.from(seen)),
+      });
+      if (removedLabels.length > 0) {
+        await chrome.storage.local.remove(removedLabels);
+      }
+    } catch (error) {
+      console.error('Could not save the blocklist', error);
+    }
   };
 
   render() {
@@ -124,7 +116,7 @@ class MultiSelectWebsites extends React.Component {
       <>
         <Select<WebsiteOption, true>
           options={defaultWebsites}
-          value={this.state.selectedWebsites.filter((w: any) =>
+          value={this.state.selectedWebsites.filter((w) =>
             defaultWebsites.some((dw) => dw.value === w.value)
           )}
           onChange={this.handleChange}
@@ -134,6 +126,7 @@ class MultiSelectWebsites extends React.Component {
           isClearable
           name="colors"
           className="multi-select"
+          classNamePrefix="website-select"
           placeholder="E.g. Instagram, Reddit, Youtube, etc. "
           styles={selectStyles}
         />
