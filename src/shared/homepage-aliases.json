@@ -1,0 +1,13 @@
+{
+  "https://edition.cnn.com/": "https://www.cnn.com/",
+  "https://fr.pinterest.com/": "https://www.pinterest.com/",
+  "https://old.reddit.com/": "https://www.reddit.com/",
+  "https://uk.pinterest.com/": "https://www.pinterest.com/",
+  "https://www.bbc.co.uk/": "https://www.bbc.com/",
+  "https://www.cnbc.com/world/": "https://www.cnbc.com/",
+  "https://www.linkedin.com/": "https://www.linkedin.com/feed/",
+  "https://www.netflix.com/browse": "https://www.netflix.com/",
+  "https://www.netflix.com/browse/": "https://www.netflix.com/",
+  "https://www.techmeme.com/": "https://techmeme.com/",
+  "https://x.com/home": "https://x.com/"
+}

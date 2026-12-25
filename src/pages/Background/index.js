@@ -1,7 +1,6 @@
 import { getWebsiteName } from './../Options/default-websites';
+import homepageAliases from '../../shared/homepage-aliases.json';
 import { recordBlock, migrateStats, getStatsForOverlay } from '../../shared/stats.js';
-
-let tabUpdates = Promise.resolve();
 
 chrome.runtime.onInstalled.addListener(function (details) {
   if (details.reason === 'install') {
@@ -20,72 +19,20 @@ chrome.action.onClicked.addListener(() => {
 chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
   (async () => {
     try {
-    if (request.type === 'openOptions') {
-      const optionsUrl = chrome.runtime.getURL('options.html');
-      chrome.tabs.create({ url: optionsUrl });
-    } else if (request.type === 'openStats') {
-      const optionsUrl = chrome.runtime.getURL('options.html?tab=stats');
-      chrome.tabs.create({ url: optionsUrl });
-    } else if (request.type === 'closeTab') {
-      chrome.tabs.remove(sender.tab.id);
-    } else if (request.type === 'checkWebsite') {
-      const hostname = getHostname(request.url);
-      if (hostname && (await getSelectedHosts()).has(hostname)) {
-        const websiteName = getWebsiteName(hostname);
-        const aggressive = await isAggressiveModeEnabled();
-
-        if (aggressive) {
-          if (await isGlobalTimerActive()) {
-            const { newBlockedTimes, streak } = await recordBlock(websiteName);
-            const overlayStats = getStatsForOverlay(newBlockedTimes, streak);
-
-            const storage = await chrome.storage.local.get('onceGlobalTriggerSite');
-
-            sendResponse({
-              blockWebsite: true,
-              websiteName: websiteName,
-              triggerSite: storage.onceGlobalTriggerSite,
-              timeAgo: await timeAgo('onceGlobalTimestamp'),
-              timeRemaining: await timeRemaining('onceGlobalTimestamp'),
-              blockedTimes: newBlockedTimes.toString(),
-              streak: overlayStats.streak,
-              timeSaved: overlayStats.timeSaved,
-            });
-          } else {
-            await chrome.storage.local.set({
-              onceGlobalTimestamp: Date.now(),
-              onceGlobalTriggerSite: websiteName,
-            });
-
-            sendResponse({
-              showOnboarding: true,
-              websiteName: websiteName,
-              aggressiveMode: true,
-            });
-          }
-        } else if (await isLastVisitLessThanOneHour(websiteName)) {
-          const { newBlockedTimes, streak } = await recordBlock(websiteName);
-          const overlayStats = getStatsForOverlay(newBlockedTimes, streak);
-
-          sendResponse({
-            blockWebsite: true,
-            websiteName: websiteName,
-            timeAgo: await timeAgo(websiteName),
-            timeRemaining: await timeRemaining(websiteName),
-            blockedTimes: newBlockedTimes.toString(),
-            streak: overlayStats.streak,
-            timeSaved: overlayStats.timeSaved,
-          });
-        } else {
-          sendResponse({
-            showOnboarding: true,
-            websiteName: websiteName,
-          });
-        }
-      } else {
-        sendResponse(false);
+      if (request.type === 'openOptions') {
+        const optionsUrl = chrome.runtime.getURL('options.html');
+        chrome.tabs.create({ url: optionsUrl });
+      } else if (request.type === 'openStats') {
+        const optionsUrl = chrome.runtime.getURL('options.html?tab=stats');
+        chrome.tabs.create({ url: optionsUrl });
+      } else if (request.type === 'closeTab') {
+        chrome.tabs.remove(sender.tab.id);
+      } else if (request.type === 'checkWebsite') {
+        const response = await queueTabUpdate(() =>
+          checkWebsite(request.url, sender.tab.id)
+        );
+        sendResponse(response);
       }
-    }
     } catch (err) {
       console.error('[Once background error]', err);
       sendResponse(false);
@@ -106,6 +53,31 @@ async function isGlobalTimerActive() {
   return Date.now() - storage.onceGlobalTimestamp < 60 * 60 * 1000;
 }
 
+function getBlockedHomepage(url, selectedWebsites) {
+  let page;
+  try {
+    page = new URL(url);
+  } catch {
+    return null;
+  }
+
+  const route = page.origin + page.pathname;
+  const isMsnEdition =
+    page.origin === 'https://www.msn.com' &&
+    /^\/[a-z]{2}-[a-z]{2}\/?$/i.test(page.pathname);
+  const website = isMsnEdition
+    ? 'https://www.msn.com/'
+    : homepageAliases[route] ?? route;
+  return selectedWebsites.includes(website) || selectedWebsites.includes(route)
+    ? new URL(website).hostname
+    : null;
+}
+
+async function getSelectedWebsites() {
+  const { onceBlockedWebsites } = await chrome.storage.local.get('onceBlockedWebsites');
+  return JSON.parse(onceBlockedWebsites || '[]');
+}
+
 function getHostname(url) {
   try {
     return new URL(url).hostname;
@@ -114,10 +86,62 @@ function getHostname(url) {
   }
 }
 
-async function getSelectedHosts() {
-  const { onceBlockedWebsites } = await chrome.storage.local.get('onceBlockedWebsites');
-  const websites = JSON.parse(onceBlockedWebsites || '[]');
-  return new Set(websites.map(getHostname).filter(Boolean));
+function getSelectedHosts(selectedWebsites) {
+  const hosts = new Map();
+  for (const website of selectedWebsites) {
+    const host = getHostname(website);
+    if (host) hosts.set(host, getHostname(homepageAliases[website] ?? website));
+  }
+  for (const [alias, homepage] of Object.entries(homepageAliases)) {
+    if (selectedWebsites.includes(homepage)) {
+      hosts.set(getHostname(alias), getHostname(homepage));
+    }
+  }
+  return hosts;
+}
+
+async function checkWebsite(url, tabId) {
+  const homepageHost = getBlockedHomepage(url, await getSelectedWebsites());
+  if (!homepageHost) return false;
+
+  const websiteName = getWebsiteName(homepageHost);
+  const aggressive = await isAggressiveModeEnabled();
+  const timer = aggressive ? 'onceGlobalTimestamp' : websiteName;
+  const shouldBlock = aggressive
+    ? await isGlobalTimerActive()
+    : await isLastVisitLessThanOneHour(websiteName);
+
+  if (shouldBlock) {
+    const { newBlockedTimes, streak } = await recordBlock(websiteName);
+    const overlayStats = getStatsForOverlay(newBlockedTimes, streak);
+    const { onceGlobalTriggerSite } = aggressive
+      ? await chrome.storage.local.get('onceGlobalTriggerSite')
+      : {};
+
+    return {
+      blockWebsite: true,
+      websiteName,
+      triggerSite: onceGlobalTriggerSite,
+      timeAgo: await timeAgo(timer),
+      timeRemaining: await timeRemaining(timer),
+      blockedTimes: newBlockedTimes.toString(),
+      streak: overlayStats.streak,
+      timeSaved: overlayStats.timeSaved,
+    };
+  }
+
+  if (aggressive) {
+    await chrome.storage.local.set({
+      onceGlobalTimestamp: Date.now(),
+      onceGlobalTriggerSite: websiteName,
+    });
+  } else {
+    const { activeHomepageHosts = {} } = await chrome.storage.session.get('activeHomepageHosts');
+    activeHomepageHosts[tabId] = homepageHost;
+    await chrome.storage.session.set({ activeHomepageHosts });
+  }
+
+  return { showOnboarding: true, websiteName, aggressiveMode: aggressive };
 }
 
 async function isLastVisitLessThanOneHour(websiteName) {
@@ -163,35 +187,45 @@ async function timeRemaining(websiteName) {
   }
 }
 
+// Apply navigation, selection changes, checks, and closures in event order.
+let tabUpdates = Promise.resolve();
 function queueTabUpdate(update) {
-  // Apply navigation, selection changes, and tab closures in event order.
-  tabUpdates = tabUpdates.then(update).catch((error) => {
-    console.error('[Once tab tracking error]', error);
-  });
+  const pending = tabUpdates.then(update);
+  tabUpdates = pending.catch((err) => console.error('[Once tab tracking error]', err));
+  return pending;
 }
 
-async function refreshSelectedTabs(replacedTabId) {
-  const selectedHosts = await getSelectedHosts();
-  const { selectedTabHosts = {} } = await chrome.storage.session.get('selectedTabHosts');
-  delete selectedTabHosts[replacedTabId];
-  for (const [tabId, hostname] of Object.entries(selectedTabHosts)) {
-    if (!selectedHosts.has(hostname)) delete selectedTabHosts[tabId];
-  }
+async function refreshSelectedTabs() {
+  const selectedWebsites = await getSelectedWebsites();
+  const selectedHosts = getSelectedHosts(selectedWebsites);
+  const selectedHomepageHosts = new Set(selectedHosts.values());
+  const { activeHomepageHosts: previousHomepages = {} } =
+    await chrome.storage.session.get('activeHomepageHosts');
+  const selectedTabHosts = {};
+  const activeHomepageHosts = {};
+
   for (const tab of await chrome.tabs.query({})) {
     const hostname = getHostname(tab.url);
-    if (selectedHosts.has(hostname)) {
-      selectedTabHosts[tab.id] = hostname;
-    } else {
-      delete selectedTabHosts[tab.id];
+    if (selectedHosts.has(hostname)) selectedTabHosts[tab.id] = hostname;
+    const homepageHost = previousHomepages[tab.id];
+    if (selectedHomepageHosts.has(homepageHost)) {
+      activeHomepageHosts[tab.id] = homepageHost;
     }
   }
-  await chrome.storage.session.set({ selectedTabHosts });
+  await chrome.storage.session.set({ selectedTabHosts, activeHomepageHosts });
+}
+
+async function recordVisit(hostname) {
+  if (!hostname || await isAggressiveModeEnabled()) return;
+
+  const websiteName = getWebsiteName(hostname);
+  if (!(await isLastVisitLessThanOneHour(websiteName))) {
+    await chrome.storage.local.set({ [websiteName]: Date.now() });
+  }
 }
 
 chrome.runtime.onStartup.addListener(() => queueTabUpdate(refreshSelectedTabs));
-chrome.tabs.onReplaced.addListener((_addedTabId, removedTabId) => {
-  queueTabUpdate(() => refreshSelectedTabs(removedTabId));
-});
+chrome.tabs.onReplaced.addListener(() => queueTabUpdate(refreshSelectedTabs));
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.onceBlockedWebsites) {
     queueTabUpdate(refreshSelectedTabs);
@@ -201,35 +235,47 @@ chrome.storage.onChanged.addListener((changes, area) => {
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const url = changeInfo.url || (changeInfo.status === 'complete' && tab.url);
   if (!url) return;
-  const hostname = getHostname(url);
-  queueTabUpdate(async () => {
-    const { selectedTabHosts = {} } = await chrome.storage.session.get('selectedTabHosts');
-    const selectedHost = (await getSelectedHosts()).has(hostname) ? hostname : undefined;
-    if (selectedHost === selectedTabHosts[tabId]) return;
 
-    if (selectedHost) {
-      selectedTabHosts[tabId] = selectedHost;
-    } else {
-      delete selectedTabHosts[tabId];
+  queueTabUpdate(async () => {
+    const selectedWebsites = await getSelectedWebsites();
+    const selectedHosts = getSelectedHosts(selectedWebsites);
+    const { selectedTabHosts = {}, activeHomepageHosts = {} } =
+      await chrome.storage.session.get(['selectedTabHosts', 'activeHomepageHosts']);
+    const hostname = getHostname(url);
+    const selectedHost = selectedHosts.has(hostname) ? hostname : undefined;
+    const activeHomepage = activeHomepageHosts[tabId];
+
+    const updates = {};
+    if (selectedHost !== selectedTabHosts[tabId]) {
+      if (selectedHost) selectedTabHosts[tabId] = selectedHost;
+      else delete selectedTabHosts[tabId];
+      updates.selectedTabHosts = selectedTabHosts;
     }
-    await chrome.storage.session.set({ selectedTabHosts });
+    if (activeHomepage && activeHomepage !== getBlockedHomepage(url, selectedWebsites)) {
+      if (Array.from(selectedHosts.values()).includes(activeHomepage)) {
+        await recordVisit(activeHomepage);
+      }
+      delete activeHomepageHosts[tabId];
+      updates.activeHomepageHosts = activeHomepageHosts;
+    }
+    if (Object.keys(updates).length) await chrome.storage.session.set(updates);
   });
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   queueTabUpdate(async () => {
-    const { selectedTabHosts = {} } = await chrome.storage.session.get('selectedTabHosts');
-    const hostname = selectedTabHosts[tabId];
+    const { selectedTabHosts = {}, activeHomepageHosts = {} } =
+      await chrome.storage.session.get(['selectedTabHosts', 'activeHomepageHosts']);
+    const hostname = selectedTabHosts[tabId] || activeHomepageHosts[tabId];
     if (!hostname) return;
 
-    delete selectedTabHosts[tabId];
-    await chrome.storage.session.set({ selectedTabHosts });
-
-    if (!(await getSelectedHosts()).has(hostname) || await isAggressiveModeEnabled()) return;
-
-    const websiteName = getWebsiteName(hostname);
-    if (!(await isLastVisitLessThanOneHour(websiteName))) {
-      await chrome.storage.local.set({ [websiteName]: Date.now() });
+    try {
+      const selectedHosts = getSelectedHosts(await getSelectedWebsites());
+      await recordVisit(selectedHosts.get(hostname));
+    } finally {
+      delete selectedTabHosts[tabId];
+      delete activeHomepageHosts[tabId];
+      await chrome.storage.session.set({ selectedTabHosts, activeHomepageHosts });
     }
   });
 });

@@ -2,6 +2,7 @@ var AdmZip = require('adm-zip');
 var esbuild = require('esbuild');
 var fs = require('fs-extra');
 var path = require('path');
+var homepageAliases = require('../src/shared/homepage-aliases.json');
 
 var root = path.resolve(__dirname, '..');
 var buildDir = path.join(root, 'build');
@@ -44,12 +45,28 @@ function getEntryPoints() {
   ];
 }
 
+function expandHomepageMatches(matches) {
+  var aliases = Object.entries(homepageAliases).map(([alias, homepage]) =>
+    // Host-wide scripts also detect in-page navigation on equivalent hosts.
+    new URL(alias).pathname === '/' && matches.includes(homepage + '*')
+      ? alias + '*'
+      : alias
+  );
+
+  // Exact Chrome match patterns include the query string in the path.
+  return [...matches, ...aliases].flatMap((match) =>
+    match.endsWith('*') ? [match] : [match, match + '?*']
+  );
+}
+
 async function copyAssets() {
   await fs.emptyDir(buildDir);
 
   // Manifest with version/description from package.json
   var pkg = await fs.readJson(path.join(root, 'package.json'));
   var manifest = await fs.readJson(path.join(root, 'src', 'manifest.json'));
+  var homepageScript = manifest.content_scripts[0];
+  homepageScript.matches = expandHomepageMatches(homepageScript.matches);
   manifest.description = pkg.description;
   manifest.version = pkg.version;
   await fs.writeJson(path.join(buildDir, 'manifest.json'), manifest);

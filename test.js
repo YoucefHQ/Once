@@ -1,12 +1,14 @@
 const puppeteer = require('puppeteer');
 const assert = require('assert');
 const path = require('path');
+const os = require('os');
 const fs = require('fs');
 
 const extensionPath = path.resolve(__dirname, 'build');
 let optionsPage = null;
 let browser = null;
 let extensionId = null;
+let tmpDir;
 
 describe('Test: Once', function () {
   this.timeout(30000);
@@ -341,11 +343,15 @@ describe('Test: Once', function () {
       await tab.close();
 
       // A subsequent selected update ensures earlier tab events have finished.
-      const selectedTab = await openTestPage(hackerNews);
+      const selectedTab = await openTestPage(hackerNews + '?private=sample#fragment');
+      await selectedTab.waitForSelector('#onceContent p', { timeout: 5000 });
       await waitForTrackedHosts(['news.ycombinator.com']);
+      assert.deepStrictEqual(await readActiveHomepages(), ['news.ycombinator.com']);
       assert.deepStrictEqual(await readLocalTracking(), { newUrls: legacyUrls });
       await selectedTab.close();
       await waitForVisit();
+      await waitForTrackedHosts([]);
+      assert.deepStrictEqual(await readActiveHomepages(), []);
     });
 
     it('removes the tracked hostname on close and records the selected site timer', async function () {
@@ -376,6 +382,13 @@ describe('Test: Once', function () {
       }, { polling: 50, timeout: 5000 }, hosts);
     }
 
+    function readActiveHomepages() {
+      return optionsPage.evaluate(async () => {
+        const { activeHomepageHosts = {} } = await chrome.storage.session.get('activeHomepageHosts');
+        return Object.values(activeHomepageHosts);
+      });
+    }
+
     function readLocalTracking() {
       return optionsPage.evaluate(() =>
         chrome.storage.local.get(['newUrls', 'Hacker News', 'Example'])
@@ -396,10 +409,187 @@ describe('Test: Once', function () {
     }
   });
 
+  describe('Homepage navigation', function () {
+    const cnn = 'https://www.cnn.com/';
+    const edition = 'https://edition.cnn.com/';
+    const cnbc = 'https://www.cnbc.com/';
+    const cnbcWorld = cnbc + 'world/?region=world';
+    const techmeme = 'https://techmeme.com/';
+    const about = techmeme + 'about';
+    const msn = 'https://www.msn.com/';
+    const alternateHomepages = [
+      ['BBC', 'https://www.bbc.com/', 'https://www.bbc.co.uk/', 'news'],
+      ['Pinterest', 'https://www.pinterest.com/', 'https://uk.pinterest.com/', 'pin/123/'],
+      ['Pinterest', 'https://www.pinterest.com/', 'https://fr.pinterest.com/', 'pin/123/'],
+      ['Techmeme', techmeme, 'https://www.techmeme.com/', 'about'],
+      ['Netflix', 'https://www.netflix.com/', 'https://www.netflix.com/browse', '/browse/genre/83'],
+      ['Reddit', 'https://www.reddit.com/', 'https://old.reddit.com/', 'r/popular/'],
+    ];
+
+    beforeEach(async function () {
+      const urls = [cnn, cnbc, techmeme, msn, ...alternateHomepages.map(([, url]) => url)];
+      const timerKeys = ['CNN', 'CNBC', 'MSN', ...alternateHomepages.map(([name]) => name)];
+      await optionsPage.evaluate(async (urls, timerKeys) => {
+        await chrome.storage.local.remove(timerKeys);
+        await chrome.storage.local.set({
+          onceBlockedWebsites: JSON.stringify(urls),
+          onceAggressiveMode: false,
+        });
+      }, urls, timerKeys);
+    });
+
+    afterEach(async function () {
+      // Wait for tab-close bookkeeping before the next test resets its timers.
+      await optionsPage.waitForFunction(async () => {
+        const { selectedTabHosts = {}, activeHomepageHosts = {} } =
+          await chrome.storage.session.get(['selectedTabHosts', 'activeHomepageHosts']);
+        return Object.keys(selectedTabHosts).length === 0 &&
+          Object.keys(activeHomepageHosts).length === 0;
+      }, { polling: 50, timeout: 5000 });
+    });
+
+    it('shares the CNN timer between the main and international homepages', async function () {
+      const tab = await openFixture({
+        'https://cnn.com/': { status: 302, headers: { location: edition } },
+      });
+      try {
+        await tab.goto('https://cnn.com/');
+        assert.equal(tab.url(), edition);
+        await tab.waitForSelector('#onceContent p');
+        assert.match(await tab.$eval('#onceContent p', (el) => el.textContent), /CNN/);
+
+        await tab.goto(cnn + 'world');
+        assert.equal(await tab.$('#onceContent'), null);
+
+        await tab.goto(cnn);
+        await tab.waitForSelector('#onceOverlay');
+        assert.match(await tab.$eval('#onceContent h2', (el) => el.textContent), /CNN/);
+      } finally {
+        await tab.close();
+      }
+    });
+
+    it('shares the CNBC timer between regional homepages with query strings', async function () {
+      const tab = await openFixture({
+        [cnbc]: { status: 302, headers: { location: cnbcWorld } },
+      });
+      try {
+        await tab.goto(cnbc);
+        assert.equal(tab.url(), cnbcWorld);
+        await tab.waitForSelector('#onceContent p');
+        assert.match(await tab.$eval('#onceContent p', (el) => el.textContent), /CNBC/);
+
+        await tab.goto(cnbc + '2026/12/25/article.html?source=world');
+        assert.equal(await tab.$('#onceContent'), null);
+
+        await tab.goto(cnbc + '?region=usa');
+        await tab.waitForSelector('#onceOverlay');
+        assert.match(await tab.$eval('#onceContent h2', (el) => el.textContent), /CNBC/);
+      } finally {
+        await tab.close();
+      }
+    });
+
+    it('tracks MSN locale homepages and leaves articles accessible', async function () {
+      const frenchEdition = msn + 'fr-xl';
+      const tab = await openFixture({
+        [msn]: { status: 302, headers: { location: frenchEdition } },
+      });
+      try {
+        await tab.goto(msn);
+        assert.equal(tab.url(), frenchEdition);
+        await tab.waitForSelector('#onceContent p');
+        assert.match(await tab.$eval('#onceContent p', (el) => el.textContent), /MSN/);
+
+        await tab.goto(msn + 'fr-xl/actualites/article');
+        assert.equal(await tab.$('#onceContent'), null);
+
+        await tab.goto(msn + 'en-us/?ocid=example');
+        await tab.waitForSelector('#onceOverlay');
+        assert.match(await tab.$eval('#onceContent h2', (el) => el.textContent), /MSN/);
+      } finally {
+        await tab.close();
+      }
+    });
+
+    for (const [name, homepage, alternate, insidePage] of alternateHomepages) {
+      const alternateUrl = new URL(alternate);
+      it(`shares the ${name} timer with ${alternateUrl.host}${alternateUrl.pathname}`, async function () {
+        const tab = await openFixture();
+        try {
+          await tab.goto(alternate + '?source=home');
+          await tab.waitForSelector('#onceContent p');
+          assert.match(await tab.$eval('#onceContent p', (el) => el.textContent), new RegExp(name));
+
+          await tab.goto(new URL(insidePage, alternate).href);
+          assert.equal(await tab.$('#onceContent'), null);
+
+          await tab.goto(homepage);
+          await tab.waitForSelector('#onceOverlay');
+          assert.match(await tab.$eval('#onceContent h2', (el) => el.textContent), new RegExp(name));
+        } finally {
+          await tab.close();
+        }
+      });
+    }
+
+    it('blocks Techmeme when returning through the About page in the same tab', async function () {
+      const tab = await openFixture({
+        [about]: {
+          body: '<a href="/?from=about">Home</a>',
+        },
+      });
+      try {
+        await tab.goto(techmeme);
+        await tab.waitForSelector('#onceContent p');
+
+        await tab.goto(about);
+        assert.equal(await tab.$('#onceContent'), null);
+        await Promise.all([tab.waitForNavigation(), tab.click('a')]);
+
+        await tab.waitForSelector('#onceOverlay');
+        assert.equal(await tab.$eval('#onceButton', (el) => el.textContent), 'Close tab');
+      } finally {
+        await tab.close();
+      }
+    });
+
+    it('checks Techmeme on same-document navigation from About to the homepage', async function () {
+      const tab = await openFixture();
+      try {
+        await tab.goto(about);
+        assert.equal(await tab.$('#onceContent'), null);
+        await tab.evaluate(() => history.pushState({}, '', '/'));
+        await tab.waitForSelector('#onceContent p');
+        assert.equal(await tab.$eval('#onceButton', (el) => el.textContent), 'OK');
+
+        await tab.evaluate(() => history.pushState({}, '', '/about'));
+        await tab.waitForSelector('#onceContent', { hidden: true });
+        await tab.evaluate(() => history.back());
+        await tab.waitForSelector('#onceOverlay');
+      } finally {
+        await tab.close();
+      }
+    });
+
+    async function openFixture(pages = {}) {
+      const tab = await browser.newPage();
+      await tab.setRequestInterception(true);
+      tab.on('request', (request) => {
+        if (!request.isNavigationRequest()) return request.abort();
+        return request.respond({
+          contentType: 'text/html',
+          body: '<title>Homepage fixture</title><body></body>',
+          ...pages[request.url()],
+        });
+      });
+      return tab;
+    }
+  });
+
   after(async function () {
     if (browser) await browser.close();
-    const tmpDir = path.join(__dirname, '.test-profile');
-    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3 });
+    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3 });
   });
 });
 
@@ -430,7 +620,7 @@ async function getServiceWorker() {
 }
 
 async function boot() {
-  const tmpDir = path.join(__dirname, '.test-profile');
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'once-test-'));
   browser = await puppeteer.launch({
     headless: false, // extensions are allowed only in head-full mode
     args: [
