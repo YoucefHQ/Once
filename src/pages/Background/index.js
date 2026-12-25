@@ -1,12 +1,15 @@
 import { getWebsiteName } from './../Options/default-websites';
 import { recordBlock, migrateStats, getStatsForOverlay } from '../../shared/stats.js';
 
+let tabUpdates = Promise.resolve();
+
 chrome.runtime.onInstalled.addListener(function (details) {
   if (details.reason === 'install') {
     chrome.runtime.openOptionsPage();
   }
   if (details.reason === 'install' || details.reason === 'update') {
     migrateStats();
+    queueTabUpdate(refreshSelectedTabs);
   }
 });
 
@@ -26,8 +29,9 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     } else if (request.type === 'closeTab') {
       chrome.tabs.remove(sender.tab.id);
     } else if (request.type === 'checkWebsite') {
-      if (await isWebsiteBlocked(request.url)) {
-        const websiteName = getWebsiteName(request.url);
+      const hostname = getHostname(request.url);
+      if (hostname && (await getSelectedHosts()).has(hostname)) {
+        const websiteName = getWebsiteName(hostname);
         const aggressive = await isAggressiveModeEnabled();
 
         if (aggressive) {
@@ -102,26 +106,18 @@ async function isGlobalTimerActive() {
   return Date.now() - storage.onceGlobalTimestamp < 60 * 60 * 1000;
 }
 
-async function isWebsiteBlocked(url) {
-  if (!url) return false;
-
-  const storage = await chrome.storage.local.get('onceBlockedWebsites');
-
-  if (!storage.onceBlockedWebsites) return false;
-
-  const blockedWebsites = JSON.parse(storage.onceBlockedWebsites);
-
-  let urlDomain;
+function getHostname(url) {
   try {
-    urlDomain = new URL(url).hostname;
+    return new URL(url).hostname;
   } catch {
-    return false;
+    return '';
   }
+}
 
-  // Check if the domain is included in the blocked list
-  return blockedWebsites.some(
-    (blocked) => new URL(blocked).hostname === urlDomain
-  );
+async function getSelectedHosts() {
+  const { onceBlockedWebsites } = await chrome.storage.local.get('onceBlockedWebsites');
+  const websites = JSON.parse(onceBlockedWebsites || '[]');
+  return new Set(websites.map(getHostname).filter(Boolean));
 }
 
 async function isLastVisitLessThanOneHour(websiteName) {
@@ -167,29 +163,73 @@ async function timeRemaining(websiteName) {
   }
 }
 
-chrome.tabs.onUpdated.addListener(async function (tabId, changeInfo, tab) {
-  let storage = await chrome.storage.local.get('newUrls');
+function queueTabUpdate(update) {
+  // Apply navigation, selection changes, and tab closures in event order.
+  tabUpdates = tabUpdates.then(update).catch((error) => {
+    console.error('[Once tab tracking error]', error);
+  });
+}
 
-  if (storage.newUrls == null) storage.newUrls = {};
+async function refreshSelectedTabs(replacedTabId) {
+  const selectedHosts = await getSelectedHosts();
+  const { selectedTabHosts = {} } = await chrome.storage.session.get('selectedTabHosts');
+  delete selectedTabHosts[replacedTabId];
+  for (const [tabId, hostname] of Object.entries(selectedTabHosts)) {
+    if (!selectedHosts.has(hostname)) delete selectedTabHosts[tabId];
+  }
+  for (const tab of await chrome.tabs.query({})) {
+    const hostname = getHostname(tab.url);
+    if (selectedHosts.has(hostname)) {
+      selectedTabHosts[tab.id] = hostname;
+    } else {
+      delete selectedTabHosts[tab.id];
+    }
+  }
+  await chrome.storage.session.set({ selectedTabHosts });
+}
 
-  const url = changeInfo.url || tab.url;
-  if (url) {
-    storage.newUrls[tabId] = url;
-    chrome.storage.local.set({ newUrls: storage.newUrls });
+chrome.runtime.onStartup.addListener(() => queueTabUpdate(refreshSelectedTabs));
+chrome.tabs.onReplaced.addListener((_addedTabId, removedTabId) => {
+  queueTabUpdate(() => refreshSelectedTabs(removedTabId));
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.onceBlockedWebsites) {
+    queueTabUpdate(refreshSelectedTabs);
   }
 });
 
-chrome.tabs.onRemoved.addListener(async function (tabId) {
-  let storage = await chrome.storage.local.get('newUrls');
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  const url = changeInfo.url || (changeInfo.status === 'complete' && tab.url);
+  if (!url) return;
+  const hostname = getHostname(url);
+  queueTabUpdate(async () => {
+    const { selectedTabHosts = {} } = await chrome.storage.session.get('selectedTabHosts');
+    const selectedHost = (await getSelectedHosts()).has(hostname) ? hostname : undefined;
+    if (selectedHost === selectedTabHosts[tabId]) return;
 
-  if (storage.newUrls == null) storage.newUrls = {};
-
-  if (await isWebsiteBlocked(storage.newUrls[tabId])) {
-    const websiteName = getWebsiteName(storage.newUrls[tabId]);
-
-    if (!(await isAggressiveModeEnabled())) {
-      if (!(await isLastVisitLessThanOneHour(websiteName)))
-        chrome.storage.local.set({ [websiteName]: Date.now() });
+    if (selectedHost) {
+      selectedTabHosts[tabId] = selectedHost;
+    } else {
+      delete selectedTabHosts[tabId];
     }
-  }
+    await chrome.storage.session.set({ selectedTabHosts });
+  });
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  queueTabUpdate(async () => {
+    const { selectedTabHosts = {} } = await chrome.storage.session.get('selectedTabHosts');
+    const hostname = selectedTabHosts[tabId];
+    if (!hostname) return;
+
+    delete selectedTabHosts[tabId];
+    await chrome.storage.session.set({ selectedTabHosts });
+
+    if (!(await getSelectedHosts()).has(hostname) || await isAggressiveModeEnabled()) return;
+
+    const websiteName = getWebsiteName(hostname);
+    if (!(await isLastVisitLessThanOneHour(websiteName))) {
+      await chrome.storage.local.set({ [websiteName]: Date.now() });
+    }
+  });
 });

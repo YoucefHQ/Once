@@ -116,11 +116,18 @@ describe('Test: Once', function () {
     });
 
     it('enables aggressive mode via toggle click', async function () {
+      await optionsPage.bringToFront();
       await optionsPage.click('.toggle-switch');
-      const isActive = await optionsPage.$eval('.toggle-switch', (el) =>
-        el.classList.contains('active')
+      await optionsPage.waitForSelector('.toggle-switch[aria-checked="true"]', {
+        timeout: 5000,
+      });
+      await optionsPage.waitForFunction(
+        async () => {
+          const { onceAggressiveMode } = await chrome.storage.local.get('onceAggressiveMode');
+          return onceAggressiveMode === true;
+        },
+        { polling: 50, timeout: 5000 }
       );
-      assert.equal(isActive, true, 'Toggle should be active after click');
     });
 
     it('shows aggressive onboarding on first visit to Hacker News', async function () {
@@ -184,6 +191,7 @@ describe('Test: Once', function () {
 
     beforeEach(async function () {
       visitTime = Date.now() - 5 * 60 * 1000;
+      await optionsPage.bringToFront();
       await optionsPage.evaluate(async (urls, visitTime) => {
         await chrome.storage.local.remove(['X', 'Reddit']);
         await chrome.storage.local.set({
@@ -193,7 +201,7 @@ describe('Test: Once', function () {
           Techmeme: visitTime,
         });
       }, [hackerNews, techmeme], visitTime);
-      await optionsPage.reload();
+      await optionsPage.reload({ waitUntil: 'domcontentloaded' });
       await optionsPage.waitForSelector('[aria-label="Remove Hacker News"]');
     });
 
@@ -201,7 +209,7 @@ describe('Test: Once', function () {
       await selectWebsite('Instagram');
       await waitForBlocklist([hackerNews, techmeme, 'https://www.instagram.com/']);
 
-      const tab = await openHackerNews();
+      const tab = await openTestPage(hackerNews);
       try {
         const overlay = await tab.waitForSelector('#onceButton', {
           timeout: 5000,
@@ -225,12 +233,12 @@ describe('Test: Once', function () {
       await optionsPage.waitForFunction(async () => {
         const stored = await chrome.storage.local.get('Hacker News');
         return !Object.hasOwn(stored, 'Hacker News');
-      });
+      }, { polling: 50, timeout: 5000 });
       assert.deepStrictEqual(await readTimers(timerKeys), { Techmeme: visitTime });
 
       await selectWebsite('Hacker News');
       await waitForBlocklist([techmeme, hackerNews]);
-      const tab = await openHackerNews();
+      const tab = await openTestPage(hackerNews);
       try {
         const banner = await tab.waitForSelector('#onceContent p', {
           timeout: 5000,
@@ -249,7 +257,7 @@ describe('Test: Once', function () {
       await optionsPage.waitForFunction(async () => {
         const stored = await chrome.storage.local.get('Hacker News');
         return typeof stored['Hacker News'] === 'number';
-      });
+      }, { polling: 50, timeout: 5000 });
     });
 
     it('preserves alternate URLs across edits and clears them when their sites are removed', async function () {
@@ -263,7 +271,7 @@ describe('Test: Once', function () {
         Reddit: visitTime,
       }), visitTime);
 
-      await optionsPage.reload();
+      await optionsPage.reload({ waitUntil: 'domcontentloaded' });
       await optionsPage.waitForSelector('[aria-label="Remove X"]');
       await optionsPage.click('[aria-label="Remove Reddit"]');
       await waitForBlocklist([hackerNews, techmeme, ...xUrls]);
@@ -285,13 +293,11 @@ describe('Test: Once', function () {
     });
 
     async function selectWebsite(label) {
-      const input = '.multi-select input';
-      await optionsPage.click(input);
-      await optionsPage.type(input, label);
+      await optionsPage.locator('.multi-select input').fill(label);
       const option = await optionsPage.waitForFunction((label) =>
         Array.from(document.querySelectorAll('[role="option"]')).find(
           (option) => option.textContent === label
-        ), {}, label);
+        ), { polling: 50, timeout: 5000 }, label);
       await option.asElement().click();
       await optionsPage.keyboard.press('Escape');
     }
@@ -301,27 +307,92 @@ describe('Test: Once', function () {
         const { onceBlockedWebsites } = await chrome.storage.local.get('onceBlockedWebsites');
         const stored = JSON.parse(onceBlockedWebsites || '[]').sort();
         return JSON.stringify(stored) === JSON.stringify(urls.sort());
-      }, {}, urls);
+      }, { polling: 50, timeout: 5000 }, urls);
     }
 
     async function readTimers(keys) {
       return optionsPage.evaluate((keys) => chrome.storage.local.get(keys), keys);
     }
+  });
 
-    async function openHackerNews() {
-      const tab = await browser.newPage();
-      await tab.setRequestInterception(true);
-      tab.on('request', (request) => {
-        if (request.isNavigationRequest() && request.url() === hackerNews) {
-          return request.respond({
-            contentType: 'text/html',
-            body: '<title>Hacker News</title><body></body>',
-          });
-        }
-        return request.continue();
-      });
-      await tab.goto(hackerNews, { waitUntil: 'domcontentloaded' });
-      return tab;
+  describe('Tab tracking privacy', function () {
+    const hackerNews = 'https://news.ycombinator.com/';
+    const selectedPage = hackerNews + 'demo?private=sample#fragment';
+    const unrelatedPage = 'https://example.test/demo?private=sample#fragment';
+    const techmeme = 'https://techmeme.com/';
+    const legacyUrls = { 999999: 'https://legacy.example.test/path' };
+
+    beforeEach(async function () {
+      await optionsPage.evaluate(async (hackerNews, legacyUrls) => {
+        await chrome.storage.local.remove(['Hacker News', 'Example']);
+        await chrome.storage.local.set({
+          onceBlockedWebsites: JSON.stringify([hackerNews]),
+          onceAggressiveMode: false,
+          newUrls: legacyUrls,
+        });
+      }, hackerNews, legacyUrls);
+    });
+
+    it('stores just a selected hostname in session storage and forgets it on navigation away', async function () {
+      const tab = await openTestPage(selectedPage);
+      await waitForTrackedHosts(['news.ycombinator.com']);
+      await tab.goto(unrelatedPage);
+      await waitForTrackedHosts([]);
+      await tab.close();
+
+      // A subsequent selected update ensures earlier tab events have finished.
+      const selectedTab = await openTestPage(hackerNews);
+      await waitForTrackedHosts(['news.ycombinator.com']);
+      assert.deepStrictEqual(await readLocalTracking(), { newUrls: legacyUrls });
+      await selectedTab.close();
+      await waitForVisit();
+    });
+
+    it('removes the tracked hostname on close and records the selected site timer', async function () {
+      const tab = await openTestPage(selectedPage);
+      await waitForTrackedHosts(['news.ycombinator.com']);
+      await tab.close();
+      await waitForVisit();
+      await waitForTrackedHosts([]);
+      const stored = await readLocalTracking();
+      assert.equal(typeof stored['Hacker News'], 'number');
+      assert.deepStrictEqual(stored.newUrls, legacyUrls);
+    });
+
+    it('updates tracking when an already-open site is selected or removed', async function () {
+      const tab = await openTestPage(techmeme);
+      await setBlocklist([hackerNews, techmeme]);
+      await waitForTrackedHosts(['techmeme.com']);
+      await setBlocklist([hackerNews]);
+      await waitForTrackedHosts([]);
+      await tab.close();
+      assert.deepStrictEqual((await readLocalTracking()).newUrls, legacyUrls);
+    });
+
+    async function waitForTrackedHosts(hosts) {
+      await optionsPage.waitForFunction(async (hosts) => {
+        const { selectedTabHosts = {} } = await chrome.storage.session.get('selectedTabHosts');
+        return JSON.stringify(Object.values(selectedTabHosts).sort()) === JSON.stringify(hosts);
+      }, { polling: 50, timeout: 5000 }, hosts);
+    }
+
+    function readLocalTracking() {
+      return optionsPage.evaluate(() =>
+        chrome.storage.local.get(['newUrls', 'Hacker News', 'Example'])
+      );
+    }
+
+    function setBlocklist(urls) {
+      return optionsPage.evaluate((urls) => chrome.storage.local.set({
+        onceBlockedWebsites: JSON.stringify(urls),
+      }), urls);
+    }
+
+    async function waitForVisit() {
+      await optionsPage.waitForFunction(async () => {
+        const stored = await chrome.storage.local.get('Hacker News');
+        return typeof stored['Hacker News'] === 'number';
+      }, { polling: 50, timeout: 5000 });
     }
   });
 
@@ -331,6 +402,22 @@ describe('Test: Once', function () {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3 });
   });
 });
+
+async function openTestPage(url) {
+  const tab = await browser.newPage();
+  await tab.setRequestInterception(true);
+  tab.on('request', (request) => {
+    if (request.isNavigationRequest()) {
+      return request.respond({
+        contentType: 'text/html',
+        body: '<title>Test page</title><body></body>',
+      });
+    }
+    return request.abort();
+  });
+  await tab.goto(url, { waitUntil: 'domcontentloaded' });
+  return tab;
+}
 
 async function getServiceWorker() {
   const swTarget = await browser.waitForTarget(

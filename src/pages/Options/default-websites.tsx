@@ -26,15 +26,13 @@ export const defaultWebsites = [
   { label: 'Youtube', value: 'https://www.youtube.com/' },
 ];
 
-export function getWebsiteName(url: string) {
-  const urlDomain = new URL(url).hostname;
-
+export function getWebsiteName(hostname: string) {
   const match = defaultWebsites.find(
-    (w) => new URL(w.value).hostname === urlDomain
+    (w) => new URL(w.value).hostname === hostname
   );
   if (match) return match.label;
 
   // Fallback: capitalize the domain name (strip "www.")
-  const name = urlDomain.replace(/^www\./, '');
+  const name = hostname.replace(/^www\./, '');
   return name.charAt(0).toUpperCase() + name.slice(1).split('.')[0];
 }
