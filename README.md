@@ -61,6 +61,22 @@ npm run build
 
 The build creates the unpacked extension in `build/` and `once-extension.zip` in the repo root. Upload the ZIP from the **Package** tab in the Chrome Web Store Developer Dashboard. For updates, increase the version in `package.json` before building.
 
+## Contributing
+
+### Commit messages
+
+Use Conventional Commits v1.0.0 for every commit. The scope in parentheses is optional.
+
+```text
+<type>[(<scope>)]: <description>
+```
+
+- `feat: add a new blocked site`
+- `fix(blocking): share the CNN cooldown across editions`
+- `docs: update the extension setup instructions`
+
+See the [Conventional Commits specification](https://www.conventionalcommits.org/en/v1.0.0/) for breaking changes, bodies, and footers.
+
 ## Tech stack
 
 - [React 19](https://react.dev/)
