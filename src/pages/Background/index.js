@@ -242,7 +242,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     const { selectedTabHosts = {}, activeHomepageHosts = {} } =
       await chrome.storage.session.get(['selectedTabHosts', 'activeHomepageHosts']);
     const hostname = getHostname(url);
-    const selectedHost = selectedHosts.has(hostname) ? hostname : undefined;
+    const siteHost = selectedHosts.get(hostname);
+    const selectedHost = siteHost ? hostname : undefined;
     const activeHomepage = activeHomepageHosts[tabId];
 
     const updates = {};
@@ -251,7 +252,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       else delete selectedTabHosts[tabId];
       updates.selectedTabHosts = selectedTabHosts;
     }
-    if (activeHomepage && activeHomepage !== getBlockedHomepage(url, selectedWebsites)) {
+    if (activeHomepage && activeHomepage !== siteHost) {
       if (Array.from(selectedHosts.values()).includes(activeHomepage)) {
         await recordVisit(activeHomepage);
       }

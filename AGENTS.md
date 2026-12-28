@@ -19,7 +19,7 @@ Tests are end-to-end only (Puppeteer launches Chrome with the extension). No uni
 
 Three entry points, bundled by esbuild (`utils/build.js`):
 
-1. **Background Service Worker** (`src/pages/Background/index.js`) — Checks whether the current route is a selected homepage and whether its cooldown is active. In normal mode, the cooldown starts when the user leaves a tracked homepage or closes a tab on a selected site. Aggressive mode starts a shared cooldown on the first allowed homepage visit.
+1. **Background Service Worker** (`src/pages/Background/index.js`) — Checks whether the current route is a selected homepage and whether its cooldown is active. In normal mode, the cooldown starts when a tab with an allowed homepage visit navigates to a different site, or when the user closes a tab on a selected site. Aggressive mode starts a shared cooldown on the first allowed homepage visit.
 
 2. **Content Script** (`src/pages/Content/index.js`) — Runs where the manifest matches. Sends `checkWebsite` on load, on same-document path changes, and when Chrome restores the page from the back/forward cache. Shows a blocking overlay or a first-visit banner. Uses inline CSS to avoid style conflicts with host pages.
 

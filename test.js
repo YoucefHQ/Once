@@ -410,6 +410,8 @@ describe('Test: Once', function () {
   });
 
   describe('Homepage navigation', function () {
+    const unrelatedPage = 'https://example.test/';
+    const x = 'https://x.com/';
     const cnn = 'https://www.cnn.com/';
     const edition = 'https://edition.cnn.com/';
     const cnbc = 'https://www.cnbc.com/';
@@ -427,8 +429,8 @@ describe('Test: Once', function () {
     ];
 
     beforeEach(async function () {
-      const urls = [cnn, cnbc, techmeme, msn, ...alternateHomepages.map(([, url]) => url)];
-      const timerKeys = ['CNN', 'CNBC', 'MSN', ...alternateHomepages.map(([name]) => name)];
+      const urls = [x, cnn, cnbc, techmeme, msn, ...alternateHomepages.map(([, url]) => url)];
+      const timerKeys = ['X', 'CNN', 'CNBC', 'MSN', ...alternateHomepages.map(([name]) => name)];
       await optionsPage.evaluate(async (urls, timerKeys) => {
         await chrome.storage.local.remove(timerKeys);
         await chrome.storage.local.set({
@@ -448,6 +450,28 @@ describe('Test: Once', function () {
       }, { polling: 50, timeout: 5000 });
     });
 
+    it('allows returning to X from a photo until the tab leaves X', async function () {
+      const photoPath = '/marocbourse/status/2137499273436745841/photo/1';
+      const tab = await openFixture();
+      try {
+        await tab.goto(x + 'home');
+        await tab.waitForSelector('#onceContent p');
+        await tab.evaluate((path) => history.pushState({}, '', path), photoPath);
+        await tab.waitForSelector('#onceContent', { hidden: true });
+        await tab.evaluate(() => history.back());
+        await tab.waitForSelector('#onceButton');
+        assert.equal(await tab.$eval('#onceButton', (el) => el.textContent), 'OK');
+
+        await tab.evaluate(() => history.pushState({}, '', '/marocbourse'));
+        await tab.waitForSelector('#onceContent', { hidden: true });
+        await tab.goto(unrelatedPage);
+        await tab.goto(x + 'home');
+        await tab.waitForSelector('#onceOverlay');
+      } finally {
+        await tab.close();
+      }
+    });
+
     it('shares the CNN timer between the main and international homepages', async function () {
       const tab = await openFixture({
         'https://cnn.com/': { status: 302, headers: { location: edition } },
@@ -461,6 +485,7 @@ describe('Test: Once', function () {
         await tab.goto(cnn + 'world');
         assert.equal(await tab.$('#onceContent'), null);
 
+        await tab.goto(unrelatedPage);
         await tab.goto(cnn);
         await tab.waitForSelector('#onceOverlay');
         assert.match(await tab.$eval('#onceContent h2', (el) => el.textContent), /CNN/);
@@ -482,6 +507,7 @@ describe('Test: Once', function () {
         await tab.goto(cnbc + '2026/12/25/article.html?source=world');
         assert.equal(await tab.$('#onceContent'), null);
 
+        await tab.goto(unrelatedPage);
         await tab.goto(cnbc + '?region=usa');
         await tab.waitForSelector('#onceOverlay');
         assert.match(await tab.$eval('#onceContent h2', (el) => el.textContent), /CNBC/);
@@ -504,6 +530,7 @@ describe('Test: Once', function () {
         await tab.goto(msn + 'fr-xl/actualites/article');
         assert.equal(await tab.$('#onceContent'), null);
 
+        await tab.goto(unrelatedPage);
         await tab.goto(msn + 'en-us/?ocid=example');
         await tab.waitForSelector('#onceOverlay');
         assert.match(await tab.$eval('#onceContent h2', (el) => el.textContent), /MSN/);
@@ -524,6 +551,7 @@ describe('Test: Once', function () {
           await tab.goto(new URL(insidePage, alternate).href);
           assert.equal(await tab.$('#onceContent'), null);
 
+          await tab.goto(unrelatedPage);
           await tab.goto(homepage);
           await tab.waitForSelector('#onceOverlay');
           assert.match(await tab.$eval('#onceContent h2', (el) => el.textContent), new RegExp(name));
@@ -543,6 +571,7 @@ describe('Test: Once', function () {
         await tab.goto(techmeme);
         await tab.waitForSelector('#onceContent p');
 
+        await tab.goto(unrelatedPage);
         await tab.goto(about);
         assert.equal(await tab.$('#onceContent'), null);
         await Promise.all([tab.waitForNavigation(), tab.click('a')]);
@@ -565,6 +594,7 @@ describe('Test: Once', function () {
 
         await tab.evaluate(() => history.pushState({}, '', '/about'));
         await tab.waitForSelector('#onceContent', { hidden: true });
+        await optionsPage.evaluate(() => chrome.storage.local.set({ Techmeme: Date.now() }));
         await tab.evaluate(() => history.back());
         await tab.waitForSelector('#onceOverlay');
       } finally {

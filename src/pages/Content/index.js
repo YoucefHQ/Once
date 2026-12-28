@@ -111,7 +111,7 @@ const showOnboarding = (websiteName, aggressiveMode) => {
     onceLink,
     aggressiveMode
       ? ' limits your visits to all blocked websites to once an hour. The timer has started.'
-      : ' limits your visits to ' + websiteName + ' to once an hour. The timer starts when you leave this page or close the tab.',
+      : ' limits your visits to ' + websiteName + ' to once an hour. The timer starts when you leave this site or close the tab.',
     button
   );
 
